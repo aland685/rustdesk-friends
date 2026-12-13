@@ -602,20 +602,25 @@ class _GeneralState extends State<_General> {
             ),
           ),
       ],
-      if (!isWeb && !bind.isCustomClient())
+      if (!isWeb && !bind.isCustomClient()) ...[
         _OptionCheckBox(
           context,
           'Check for software update on startup',
           kOptionEnableCheckUpdate,
           isServer: false,
         ),
-      if (showAutoUpdate)
-        _OptionCheckBox(
-          context,
-          'Auto update',
-          kOptionAllowAutoUpdate,
-          isServer: true,
+        Padding(
+          padding: const EdgeInsets.only(left: _kContentHMargin, top: 4, bottom: 8),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              icon: const Icon(Icons.system_update_alt, size: 16),
+              label: const Text('立即检查更新'),
+              onPressed: () => checkCustomUpdate(silentIfLatest: false),
+            ),
+          ),
         ),
+      ],
       if (isWindows && !outgoingOnly)
         _OptionCheckBox(
           context,

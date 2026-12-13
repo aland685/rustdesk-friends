@@ -3,8 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:get/get.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+
+final RxMap<String, dynamic> customUpdateInfo = <String, dynamic>{}.obs;
 
 Map<String, dynamic> getCustomLicenseStatus() {
   try {
@@ -50,9 +54,12 @@ void showFirstRunNoticeAndCheckUpdate(VoidCallback onRefresh) {
   }
   if (!_updateCheckedThisSession) {
     _updateCheckedThisSession = true;
-    Future.delayed(const Duration(seconds: 3), () {
-      checkCustomUpdate(silentIfLatest: true);
-    });
+    final enableCheck = mainGetLocalBoolOptionSync(kOptionEnableCheckUpdate);
+    if (enableCheck) {
+      Future.delayed(const Duration(seconds: 3), () {
+        checkCustomUpdate(silentIfLatest: true, showDialogOnUpdate: false);
+      });
+    }
   }
   if (_noticeShownThisSession || isCustomActivated()) return;
   _noticeShownThisSession = true;
@@ -319,72 +326,92 @@ void _showActivationSuccessDialog(String initPw) {
   });
 }
 
-Future<void> checkCustomUpdate({required bool silentIfLatest}) async {
+void showCustomUpdateDialogFromInfo() {
+  if (customUpdateInfo['has_update'] != true) {
+    checkCustomUpdate(silentIfLatest: false, showDialogOnUpdate: true);
+    return;
+  }
+  final tag = (customUpdateInfo['tag_name'] ?? '').toString();
+  final dlUrl = (customUpdateInfo['download_url'] ?? '').toString();
+  final shaUrl = (customUpdateInfo['sha256_url'] ?? '').toString();
+  _showCustomUpdateDialog(tag, dlUrl, shaUrl);
+}
+
+void _showCustomUpdateDialog(String tag, String dlUrl, String shaUrl) {
+  var downloading = false;
+  var errText = '';
+
+  gFFI.dialogManager.show((setState, close, context) {
+    Future<void> startUpgrade() async {
+      setState(() {
+        downloading = true;
+        errText = '';
+      });
+      try {
+        final upRaw = await bind.mainCustomInstallUpdate(
+            downloadUrl: dlUrl, sha256Url: shaUrl);
+        final upRes = jsonDecode(upRaw) as Map<String, dynamic>;
+        if (upRes['ok'] == true) {
+          close();
+          exit(0);
+        } else {
+          setState(() {
+            downloading = false;
+            errText = (upRes['error'] ?? '升级失败').toString();
+          });
+        }
+      } catch (e) {
+        setState(() {
+          downloading = false;
+          errText = '升级异常: $e';
+        });
+      }
+    }
+
+    return CustomAlertDialog(
+      title: Text('发现新版本 $tag'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('检测到专属更新通道新版本，校验 SHA-256 后将自动覆盖升级并重启。'),
+          if (errText.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(errText, style: const TextStyle(color: Colors.red, fontSize: 12)),
+          ]
+        ],
+      ),
+      actions: [
+        dialogButton('暂不更新', isOutline: true, onPressed: downloading ? null : close),
+        dialogButton(
+          downloading ? '下载校验中...' : '立即升级',
+          onPressed: downloading ? null : startUpgrade,
+        ),
+      ],
+    );
+  });
+}
+
+Future<void> checkCustomUpdate(
+    {required bool silentIfLatest, bool showDialogOnUpdate = true}) async {
   try {
     final raw = await bind.mainCustomCheckUpdate();
     final res = jsonDecode(raw) as Map<String, dynamic>;
     if (res['has_update'] != true) {
+      customUpdateInfo.clear();
       if (!silentIfLatest) {
         final err = (res['error'] ?? '').toString();
         showToast(err.isNotEmpty ? err : '当前已是最新版本');
       }
       return;
     }
-    final tag = (res['tag_name'] ?? '').toString();
-    final dlUrl = (res['download_url'] ?? '').toString();
-    final shaUrl = (res['sha256_url'] ?? '').toString();
-    var downloading = false;
-    var errText = '';
-
-    gFFI.dialogManager.show((setState, close, context) {
-      Future<void> startUpgrade() async {
-        setState(() {
-          downloading = true;
-          errText = '';
-        });
-        try {
-          final upRaw = await bind.mainCustomInstallUpdate(
-              downloadUrl: dlUrl, sha256Url: shaUrl);
-          final upRes = jsonDecode(upRaw) as Map<String, dynamic>;
-          if (upRes['ok'] == true) {
-            close();
-            exit(0);
-          } else {
-            setState(() {
-              downloading = false;
-              errText = (upRes['error'] ?? '升级失败').toString();
-            });
-          }
-        } catch (e) {
-          setState(() {
-            downloading = false;
-            errText = '升级异常: $e';
-          });
-        }
-      }
-
-      return CustomAlertDialog(
-        title: Text('发现新版本 $tag'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('检测到新版本发布，校验 SHA-256 后将自动覆盖升级并重启。'),
-            if (errText.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(errText, style: const TextStyle(color: Colors.red, fontSize: 12)),
-            ]
-          ],
-        ),
-        actions: [
-          dialogButton('暂不更新', isOutline: true, onPressed: downloading ? null : close),
-          dialogButton(
-            downloading ? '下载校验中...' : '立即升级',
-            onPressed: downloading ? null : startUpgrade,
-          ),
-        ],
-      );
-    });
+    customUpdateInfo.assignAll(res);
+    if (showDialogOnUpdate) {
+      final tag = (res['tag_name'] ?? '').toString();
+      final dlUrl = (res['download_url'] ?? '').toString();
+      final shaUrl = (res['sha256_url'] ?? '').toString();
+      _showCustomUpdateDialog(tag, dlUrl, shaUrl);
+    }
   } catch (e) {
     if (!silentIfLatest) showToast('检查更新失败: $e');
   }
