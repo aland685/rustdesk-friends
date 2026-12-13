@@ -2090,5 +2090,31 @@ class RustdeskImpl {
     throw UnimplementedError("mainDeployDevice");
   }
 
+  String mainCustomLicenseStatus({dynamic hint}) {
+    return '{"activated":false}';
+  }
+
+  Future<String> mainCustomActivate({required String code, dynamic hint}) async {
+    return '{"ok":false,"error":"Unsupported on Web"}';
+  }
+
+  Future<String> mainCustomActivateOffline(
+      {required String payload, dynamic hint}) async {
+    return '{"ok":false,"error":"Unsupported on Web"}';
+  }
+
+  Future<String> mainCustomSilentVerify({dynamic hint}) async {
+    return '{"checked":false,"valid":false,"revoked":false}';
+  }
+
+  Future<String> mainCustomCheckUpdate({dynamic hint}) async {
+    return '{"has_update":false}';
+  }
+
+  Future<String> mainCustomInstallUpdate(
+      {required String downloadUrl, required String sha256Url, dynamic hint}) async {
+    return '{"ok":false,"error":"Unsupported on Web"}';
+  }
+
   void dispose() {}
 }

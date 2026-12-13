@@ -1658,8 +1658,13 @@ impl Client {
         key: &str,
         conn: &mut Stream,
     ) -> ResultType<Option<Vec<u8>>> {
+        let builtin_key = crate::common::custom_server::active_pub_key();
         let rs_pk = get_rs_pk(if key.is_empty() {
-            config::RS_PUB_KEY
+            if !builtin_key.is_empty() {
+                &builtin_key
+            } else {
+                config::RS_PUB_KEY
+            }
         } else {
             key
         });

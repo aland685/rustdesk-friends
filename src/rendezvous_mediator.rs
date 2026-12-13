@@ -1374,6 +1374,12 @@ impl RendezvousMediator {
 
     fn get_relay_server(&self, provided_by_rendezvous_server: String) -> String {
         let mut relay_server = Config::get_option("relay-server");
+        if relay_server.is_empty() && Config::get_option("custom-rendezvous-server").is_empty() {
+            let builtin = crate::common::custom_server::active_relay_server();
+            if !builtin.is_empty() {
+                relay_server = builtin;
+            }
+        }
         if relay_server.is_empty() {
             relay_server = provided_by_rendezvous_server;
         }

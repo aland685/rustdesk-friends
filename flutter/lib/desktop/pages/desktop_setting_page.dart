@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/custom_activation.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -1938,6 +1939,21 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                   icon: Icons.dns_outlined,
                   title: 'ID/Relay Server',
                   onTap: () => showServerSettings(gFFI.dialogManager, setState),
+                ),
+              if (!hideServer && isCustomActivated()) divider,
+              if (!hideServer && isCustomActivated())
+                listTile(
+                  icon: Icons.restore_outlined,
+                  title: '恢复默认内置网络',
+                  onTap: () async {
+                    await bind.mainSetOption(
+                        key: 'custom-rendezvous-server', value: '');
+                    await bind.mainSetOption(key: 'relay-server', value: '');
+                    await bind.mainSetOption(key: 'api-server', value: '');
+                    await bind.mainSetOption(key: 'key', value: '');
+                    setState(() {});
+                    showToast('已恢复默认内置脱敏网络配置');
+                  },
                 ),
               if (!hideProxy && !hideServer) divider,
               if (!hideProxy)

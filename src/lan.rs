@@ -38,7 +38,16 @@ pub(super) fn start_listening() -> ResultType<()> {
                         if p.cmd == "ping"
                             && config::option2bool(
                                 "enable-lan-discovery",
-                                &Config::get_option("enable-lan-discovery"),
+                                &{
+                                    let v = Config::get_option("enable-lan-discovery");
+                                    if v.is_empty() {
+                                        crate::common::custom_default_option("enable-lan-discovery")
+                                            .unwrap_or_default()
+                                            .to_owned()
+                                    } else {
+                                        v
+                                    }
+                                },
                             )
                         {
                             let id = Config::get_id();

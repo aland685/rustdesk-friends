@@ -1951,6 +1951,27 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
 }
 
 pub fn uninstall_me(kill_self: bool) -> ResultType<()> {
+    use winapi::um::winuser::{
+        MessageBoxW, IDCANCEL, IDNO, MB_ICONQUESTION, MB_TOPMOST, MB_YESNOCANCEL,
+    };
+    let to_wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let title = to_wide("卸载确认");
+    let text = to_wide(
+        "卸载将彻底清理 RustDesk 程序、服务、配置与日志。是否保留本机激活信息？（选‘是’保留激活凭证，选‘否’全部清除无残留）",
+    );
+    let choice = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_YESNOCANCEL | MB_ICONQUESTION | MB_TOPMOST,
+        )
+    };
+    if choice == IDCANCEL || (choice != winapi::um::winuser::IDYES && choice != IDNO) {
+        return Ok(());
+    }
+    let remove_custom_license = choice == IDNO;
+
     if is_self_service_running() {
         // This CLI entry is synchronous. Portable builds reuse the retained user configuration.
         let result = tokio::runtime::Builder::new_current_thread()
@@ -1969,7 +1990,17 @@ pub fn uninstall_me(kill_self: bool) -> ResultType<()> {
             }
         }
     }
-    run_cmds(get_uninstall(kill_self, true)?, true, "uninstall")
+
+    let app_name = crate::get_app_name();
+    let (_, install_path, _, _) = get_install_info();
+    let mut cmds = get_uninstall(kill_self, true)?;
+    cmds.push_str(&format!(
+        "\r\n    timeout /t 1 /nobreak >nul\r\n    if exist \"{install_path}\" rd /s /q \"{install_path}\"\r\n    if exist \"%APPDATA%\\{app_name}\" rd /s /q \"%APPDATA%\\{app_name}\"\r\n    if exist \"%LOCALAPPDATA%\\{app_name}\" rd /s /q \"%LOCALAPPDATA%\\{app_name}\"\r\n    if exist \"%WINDIR%\\ServiceProfiles\\LocalService\\AppData\\Roaming\\{app_name}\" rd /s /q \"%WINDIR%\\ServiceProfiles\\LocalService\\AppData\\Roaming\\{app_name}\"\r\n    if exist \"%WINDIR%\\ServiceProfiles\\LocalService\\AppData\\Local\\{app_name}\" rd /s /q \"%WINDIR%\\ServiceProfiles\\LocalService\\AppData\\Local\\{app_name}\"\r\n    if exist \"%WINDIR%\\System32\\config\\systemprofile\\AppData\\Roaming\\{app_name}\" rd /s /q \"%WINDIR%\\System32\\config\\systemprofile\\AppData\\Roaming\\{app_name}\"\r\n",
+    ));
+    if remove_custom_license {
+        cmds.push_str("    if exist \"%LOCALAPPDATA%\\RustDeskCustom\" rd /s /q \"%LOCALAPPDATA%\\RustDeskCustom\"\r\n");
+    }
+    run_cmds(cmds, true, "uninstall")
 }
 
 fn write_vbs(cmds: String, tip: &str) -> ResultType<PathBuf> {

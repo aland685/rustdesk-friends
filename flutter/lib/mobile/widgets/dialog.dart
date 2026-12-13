@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/api_server_warning.dart';
+import 'package:flutter_hbb/common/widgets/custom_activation.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:get/get.dart';
@@ -89,6 +90,8 @@ void showServerSettingsWithValue(
     apiServerMsg,
   ];
 
+  final isActivated = isCustomActivated();
+  const maskedHint = '************（已启用内置中继）';
   dialogManager.show((setState, close, context) {
     Future<bool> submit() async {
       setState(() {
@@ -124,6 +127,7 @@ void showServerSettingsWithValue(
                 label: label,
                 controller: controller,
                 errorMsg: errorMsg,
+                hintText: (isActivated && controller.text.isEmpty) ? maskedHint : null,
                 contentPadding:
                     EdgeInsets.symmetric(horizontal: 8, vertical: 12),
                 showLabelText: false,
@@ -147,6 +151,19 @@ void showServerSettingsWithValue(
       title: Row(
         children: [
           Expanded(child: Text(translate('ID/Relay Server'))),
+          if (isActivated)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              margin: const EdgeInsets.only(right: 6),
+              decoration: BoxDecoration(
+                color: Colors.green.withOpacity(0.14),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Text(
+                '专属中继服务已开启',
+                style: TextStyle(fontSize: 11, color: Colors.green),
+              ),
+            ),
           ...ServerConfigImportExportWidgets(controllers, errMsgs),
         ],
       ),
@@ -225,6 +242,7 @@ TextFormField serverSettingsTextFormField({
   required String label,
   required TextEditingController controller,
   required String errorMsg,
+  String? hintText,
   String? Function(String?)? validator,
   bool autofocus = false,
   bool showLabelText = true,
@@ -234,6 +252,7 @@ TextFormField serverSettingsTextFormField({
     controller: controller,
     decoration: InputDecoration(
       labelText: showLabelText ? label : null,
+      hintText: hintText,
       errorText: errorMsg.isEmpty ? null : errorMsg,
       contentPadding: contentPadding,
     ),

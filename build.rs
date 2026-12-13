@@ -90,7 +90,82 @@ fn install_android_deps() {
     println!("cargo:rustc-link-lib=OpenSLES");
 }
 
+fn generate_custom_server_obf() {
+    use std::io::Write;
+    let out_dir = std::env::var("OUT_DIR").unwrap();
+    let dest = std::path::Path::new(&out_dir).join("custom_server_obf.rs");
+
+    let mut id_server = std::env::var("RUSTDESK_CUSTOM_ID_SERVER").unwrap_or_default();
+    let mut relay_server = std::env::var("RUSTDESK_CUSTOM_RELAY_SERVER").unwrap_or_default();
+    let mut api_server = std::env::var("RUSTDESK_CUSTOM_API_SERVER").unwrap_or_default();
+    let mut pub_key = std::env::var("RUSTDESK_CUSTOM_KEY").unwrap_or_default();
+
+    println!("cargo:rerun-if-env-changed=RUSTDESK_CUSTOM_ID_SERVER");
+    println!("cargo:rerun-if-env-changed=RUSTDESK_CUSTOM_RELAY_SERVER");
+    println!("cargo:rerun-if-env-changed=RUSTDESK_CUSTOM_API_SERVER");
+    println!("cargo:rerun-if-env-changed=RUSTDESK_CUSTOM_KEY");
+    println!("cargo:rerun-if-changed=custom_server.env");
+
+    if let Ok(content) = std::fs::read_to_string("custom_server.env") {
+        for line in content.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                let k = k.trim();
+                let v = v.trim().trim_matches('"');
+                match k {
+                    "RUSTDESK_CUSTOM_ID_SERVER" if id_server.is_empty() => id_server = v.to_owned(),
+                    "RUSTDESK_CUSTOM_RELAY_SERVER" if relay_server.is_empty() => {
+                        relay_server = v.to_owned()
+                    }
+                    "RUSTDESK_CUSTOM_API_SERVER" if api_server.is_empty() => {
+                        api_server = v.to_owned()
+                    }
+                    "RUSTDESK_CUSTOM_KEY" if pub_key.is_empty() => pub_key = v.to_owned(),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    const MASK: [u8; 16] = [
+        0x5a, 0xa3, 0x3c, 0x91, 0x7e, 0x24, 0xd8, 0x6f, 0x19, 0xe2, 0x4b, 0x87, 0xc5, 0x10, 0xf3,
+        0x68,
+    ];
+    let encode = |s: &str| -> String {
+        let bytes: Vec<String> = s
+            .as_bytes()
+            .iter()
+            .enumerate()
+            .map(|(i, b)| format!("0x{:02x}", b ^ MASK[i % MASK.len()]))
+            .collect();
+        format!("&[{}]", bytes.join(", "))
+    };
+
+    let code = format!(
+        "const MASK: [u8; 16] = {:?};\n\
+         fn decode(data: &[u8]) -> String {{\n\
+             let bytes: Vec<u8> = data.iter().enumerate().map(|(i, b)| b ^ MASK[i % MASK.len()]).collect();\n\
+             String::from_utf8(bytes).unwrap_or_default()\n\
+         }}\n\
+         pub fn id_server() -> String {{ decode({}) }}\n\
+         pub fn relay_server() -> String {{ decode({}) }}\n\
+         pub fn api_server() -> String {{ decode({}) }}\n\
+         pub fn pub_key() -> String {{ decode({}) }}\n",
+        MASK,
+        encode(&id_server),
+        encode(&relay_server),
+        encode(&api_server),
+        encode(&pub_key),
+    );
+    let mut f = std::fs::File::create(dest).unwrap();
+    f.write_all(code.as_bytes()).unwrap();
+}
+
 fn main() {
+    generate_custom_server_obf();
     hbb_common::gen_version();
     install_android_deps();
     #[cfg(all(windows, feature = "inline"))]

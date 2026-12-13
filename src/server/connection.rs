@@ -1604,7 +1604,15 @@ impl Connection<'_> {
             return false;
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if crate::is_server() && Config::get_option("allow-only-conn-window-open") == "Y" {
+        let allow_only_conn = {
+            let v = Config::get_option("allow-only-conn-window-open");
+            if v.is_empty() {
+                crate::common::custom_default_option("allow-only-conn-window-open") == Some("Y")
+            } else {
+                v == "Y"
+            }
+        };
+        if crate::is_server() && allow_only_conn {
             if !crate::check_process("", !crate::platform::is_root()) {
                 self.send_login_error("The main window is not open").await;
                 return false;
@@ -2848,10 +2856,15 @@ impl Connection<'_> {
                 return false;
             }
         }
-        config::option2bool(
-            enable_prefix_option,
-            &Config::get_option(enable_prefix_option),
-        )
+        let raw_opt = Config::get_option(enable_prefix_option);
+        let eff_opt = if raw_opt.is_empty() {
+            crate::common::custom_default_option(enable_prefix_option)
+                .unwrap_or_default()
+                .to_owned()
+        } else {
+            raw_opt
+        };
+        config::option2bool(enable_prefix_option, &eff_opt)
     }
 
     fn permission(

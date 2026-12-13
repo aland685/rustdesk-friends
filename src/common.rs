@@ -1259,6 +1259,74 @@ pub fn is_setup(name: &str) -> bool {
     !config::is_disable_installation() && name.to_lowercase().ends_with("install.exe")
 }
 
+pub mod custom_server {
+    include!(concat!(env!("OUT_DIR"), "/custom_server_obf.rs"));
+
+    pub fn active_id_server() -> String {
+        if !crate::custom_license::is_activated() {
+            return String::new();
+        }
+        if let Some(rc) = crate::custom_license::get_remote_config() {
+            if !rc.id_server.is_empty() {
+                return rc.id_server;
+            }
+        }
+        id_server()
+    }
+
+    pub fn active_relay_server() -> String {
+        if !crate::custom_license::is_activated() {
+            return String::new();
+        }
+        if let Some(rc) = crate::custom_license::get_remote_config() {
+            if !rc.relay_server.is_empty() {
+                return rc.relay_server;
+            }
+        }
+        relay_server()
+    }
+
+    pub fn active_api_server() -> String {
+        if !crate::custom_license::is_activated() {
+            return String::new();
+        }
+        if let Some(rc) = crate::custom_license::get_remote_config() {
+            if !rc.api_server.is_empty() {
+                return rc.api_server;
+            }
+        }
+        api_server()
+    }
+
+    pub fn active_pub_key() -> String {
+        if !crate::custom_license::is_activated() {
+            return String::new();
+        }
+        if let Some(rc) = crate::custom_license::get_remote_config() {
+            if !rc.pub_key.is_empty() {
+                return rc.pub_key;
+            }
+        }
+        pub_key()
+    }
+}
+
+#[inline]
+pub fn custom_default_option(key: &str) -> Option<&'static str> {
+    match key {
+        keys::OPTION_ENABLE_UDP_PUNCH
+        | keys::OPTION_ENABLE_WEBRTC
+        | keys::OPTION_ENABLE_IPV6_PUNCH
+        | keys::OPTION_ENABLE_TCP_PUNCH
+        | "allow-only-conn-window-open" => Some("Y"),
+        keys::OPTION_ENABLE_TERMINAL
+        | keys::OPTION_ENABLE_BLOCK_INPUT
+        | keys::OPTION_ENABLE_TUNNEL
+        | keys::OPTION_ENABLE_LAN_DISCOVERY => Some("N"),
+        _ => None,
+    }
+}
+
 pub fn get_custom_rendezvous_server(custom: String) -> String {
     #[cfg(windows)]
     if let Ok(lic) = crate::platform::windows::get_license_from_exe_name() {
@@ -1271,6 +1339,10 @@ pub fn get_custom_rendezvous_server(custom: String) -> String {
     }
     if !config::PROD_RENDEZVOUS_SERVER.read().unwrap().is_empty() {
         return config::PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
+    }
+    let builtin = custom_server::active_id_server();
+    if !builtin.is_empty() {
+        return builtin;
     }
     "".to_owned()
 }
@@ -1302,6 +1374,12 @@ fn get_api_server_(api: String, custom: String) -> String {
     }
     if !api.is_empty() {
         return api.to_owned();
+    }
+    if custom.is_empty() {
+        let builtin_api = custom_server::active_api_server();
+        if !builtin_api.is_empty() {
+            return builtin_api;
+        }
     }
     let s0 = get_custom_rendezvous_server(custom);
     if !s0.is_empty() {
@@ -1363,6 +1441,11 @@ pub fn get_webrtc_enabled() -> bool {
 
 pub fn get_local_option(key: &str) -> String {
     let v = LocalConfig::get_option(key);
+    if v.is_empty() {
+        if let Some(def) = custom_default_option(key) {
+            return def.to_owned();
+        }
+    }
     if key == keys::OPTION_ENABLE_UDP_PUNCH
         || key == keys::OPTION_ENABLE_IPV6_PUNCH
         || key == keys::OPTION_ENABLE_WEBRTC
@@ -2181,6 +2264,10 @@ pub async fn get_key(sync: bool) -> String {
         options.remove("key").unwrap_or_default()
     };
     if key.is_empty() {
+        let builtin_key = custom_server::active_pub_key();
+        if !builtin_key.is_empty() {
+            return builtin_key;
+        }
         key = config::RS_PUB_KEY.to_owned();
     }
     key

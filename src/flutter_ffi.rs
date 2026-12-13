@@ -3205,3 +3205,27 @@ pub mod server_side {
         }
     }
 }
+
+pub fn main_custom_license_status() -> SyncReturn<String> {
+    SyncReturn(crate::custom_license::get_status_json())
+}
+
+pub fn main_custom_activate(code: String) -> String {
+    crate::custom_license::activate_with_code(code)
+}
+
+pub fn main_custom_activate_offline(payload: String) -> String {
+    crate::custom_license::activate_offline(payload)
+}
+
+pub fn main_custom_silent_verify() -> String {
+    crate::custom_license::startup_silent_verify()
+}
+
+pub fn main_custom_check_update() -> String {
+    crate::custom_license::check_update()
+}
+
+pub fn main_custom_install_update(download_url: String, sha256_url: String) -> String {
+    crate::custom_license::download_and_install_update(download_url, sha256_url)
+}

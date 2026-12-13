@@ -175,10 +175,13 @@ pub fn get_option<T: AsRef<str>>(key: T) -> String {
     {
         let map = OPTIONS.lock().unwrap();
         if let Some(v) = map.get(key.as_ref()) {
-            v.to_owned()
-        } else {
-            "".to_owned()
+            if !v.is_empty() {
+                return v.to_owned();
+            }
         }
+        crate::common::custom_default_option(key.as_ref())
+            .unwrap_or_default()
+            .to_owned()
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
@@ -362,6 +365,19 @@ pub fn get_options() -> String {
     let mut m = serde_json::Map::new();
     for (k, v) in options.iter() {
         m.insert(k.into(), v.to_owned().into());
+    }
+    for k in [
+        "allow-only-conn-window-open",
+        "enable-terminal",
+        "enable-block-input",
+        "enable-tunnel",
+        "enable-lan-discovery",
+    ] {
+        if m.get(k).and_then(|v| v.as_str()).unwrap_or_default().is_empty() {
+            if let Some(def) = crate::common::custom_default_option(k) {
+                m.insert(k.into(), def.into());
+            }
+        }
     }
     serde_json::to_string(&m).unwrap_or_default()
 }

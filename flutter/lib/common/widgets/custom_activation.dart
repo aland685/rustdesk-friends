@@ -1,0 +1,432 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+
+Map<String, dynamic> getCustomLicenseStatus() {
+  try {
+    final raw = bind.mainCustomLicenseStatus();
+    final decoded = jsonDecode(raw);
+    if (decoded is Map<String, dynamic>) return decoded;
+  } catch (_) {}
+  return {'activated': false, 'machine_id': '', 'code_masked': ''};
+}
+
+bool isCustomActivated() => getCustomLicenseStatus()['activated'] == true;
+
+bool _noticeShownThisSession = false;
+bool _updateCheckedThisSession = false;
+bool _silentVerifiedThisSession = false;
+Timer? _heartbeatTimer;
+
+Future<void> _runSilentVerify(VoidCallback onRefresh) async {
+  try {
+    final raw = await bind.mainCustomSilentVerify();
+    final res = jsonDecode(raw) as Map<String, dynamic>;
+    if (res['revoked'] == true) {
+      final curHost = bind.mainGetOptionSync(key: 'custom-rendezvous-server');
+      if (curHost.isEmpty) {
+        await bind.mainSetOption(key: 'custom-rendezvous-server', value: '');
+      }
+      onRefresh();
+      showToast('本机激活凭证已失效或被吊销，已切换为普通模式');
+    }
+  } catch (_) {}
+}
+
+void showFirstRunNoticeAndCheckUpdate(VoidCallback onRefresh) {
+  if (!isDesktop) return;
+  if (!_silentVerifiedThisSession && isCustomActivated()) {
+    _silentVerifiedThisSession = true;
+    Future.delayed(const Duration(seconds: 2), () => _runSilentVerify(onRefresh));
+    _heartbeatTimer ??= Timer.periodic(const Duration(hours: 8), (_) {
+      if (isCustomActivated()) {
+        _runSilentVerify(onRefresh);
+      }
+    });
+  }
+  if (!_updateCheckedThisSession) {
+    _updateCheckedThisSession = true;
+    Future.delayed(const Duration(seconds: 3), () {
+      checkCustomUpdate(silentIfLatest: true);
+    });
+  }
+  if (_noticeShownThisSession || isCustomActivated()) return;
+  _noticeShownThisSession = true;
+  Future.delayed(const Duration(milliseconds: 500), () {
+    gFFI.dialogManager.show((setState, close, context) {
+      return CustomAlertDialog(
+        title: const Text('内部使用提示'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Text(
+            '本客户端仅限作者亲友内部使用，非授权人员请退出；如需解锁专属高速中继服务，请输入激活码。',
+          ),
+        ),
+        actions: [
+          dialogButton('退出', isOutline: true, onPressed: () {
+            close();
+            exit(0);
+          }),
+          dialogButton('仅作为普通版使用', isOutline: true, onPressed: () {
+            close();
+          }),
+          dialogButton('输入激活码', onPressed: () {
+            close();
+            showCustomActivationDialog(onRefresh);
+          }),
+        ],
+      );
+    });
+  });
+}
+
+void showCustomActivationDialog(VoidCallback? onRefresh) {
+  final status = getCustomLicenseStatus();
+  final activated = status['activated'] == true;
+  final machineId = (status['machine_id'] ?? '').toString();
+  final codeMasked = (status['code_masked'] ?? '').toString();
+  final codeCtrl = TextEditingController();
+  final offlineCtrl = TextEditingController();
+  var isOffline = false;
+  var loading = false;
+  var errText = '';
+
+  gFFI.dialogManager.show((setState, close, context) {
+    Future<void> doActivate() async {
+      final input = isOffline ? offlineCtrl.text.trim() : codeCtrl.text.trim();
+      if (input.isEmpty) {
+        setState(() => errText = isOffline ? '请粘贴离线授权凭证' : '请输入激活码');
+        return;
+      }
+      setState(() {
+        loading = true;
+        errText = '';
+      });
+      try {
+        final raw = isOffline
+            ? await bind.mainCustomActivateOffline(payload: input)
+            : await bind.mainCustomActivate(code: input);
+        final res = jsonDecode(raw) as Map<String, dynamic>;
+        if (res['ok'] == true) {
+          final curHost = bind.mainGetOptionSync(key: 'custom-rendezvous-server');
+          if (curHost.isEmpty) {
+            await bind.mainSetOption(key: 'custom-rendezvous-server', value: '');
+          }
+          close();
+          onRefresh?.call();
+          final initPw = (res['init_password'] ?? '').toString();
+          _showActivationSuccessDialog(initPw);
+        } else {
+          setState(() {
+            loading = false;
+            errText = (res['error'] ?? '激活失败').toString();
+          });
+        }
+      } catch (e) {
+        setState(() {
+          loading = false;
+          errText = '激活请求异常: $e';
+        });
+      }
+    }
+
+    return CustomAlertDialog(
+      title: Text(activated ? '已激活专属中继服务' : '激活专属中继服务'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 420, maxWidth: 460),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Text('本机设备指纹：', style: TextStyle(fontSize: 13)),
+                Expanded(
+                  child: SelectableText(
+                    machineId,
+                    style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+                  ),
+                ),
+                IconButton(
+                  tooltip: '复制设备指纹',
+                  icon: const Icon(Icons.copy, size: 16),
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: machineId));
+                    showToast('已复制设备指纹');
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (activated) ...[
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.green.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.verified, color: Colors.green, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '状态：已激活（授权码 $codeMasked）\n专属高速中继服务已开启，网络设置已脱敏保护。',
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else ...[
+              Row(
+                children: [
+                  ChoiceChip(
+                    label: const Text('在线激活'),
+                    selected: !isOffline,
+                    onSelected: loading
+                        ? null
+                        : (v) {
+                            if (v) {
+                              setState(() {
+                                isOffline = false;
+                                errText = '';
+                              });
+                            }
+                          },
+                  ),
+                  const SizedBox(width: 8),
+                  ChoiceChip(
+                    label: const Text('离线激活'),
+                    selected: isOffline,
+                    onSelected: loading
+                        ? null
+                        : (v) {
+                            if (v) {
+                              setState(() {
+                                isOffline = true;
+                                errText = '';
+                              });
+                            }
+                          },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (!isOffline)
+                TextField(
+                  controller: codeCtrl,
+                  enabled: !loading,
+                  decoration: InputDecoration(
+                    labelText: '请输入激活码',
+                    hintText: '例如：RD-XXXX-XXXX-XXXX',
+                    errorText: errText.isEmpty ? null : errText,
+                  ),
+                  onSubmitted: (_) => loading ? null : doActivate(),
+                )
+              else
+                TextField(
+                  controller: offlineCtrl,
+                  enabled: !loading,
+                  minLines: 4,
+                  maxLines: 6,
+                  style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+                  decoration: InputDecoration(
+                    labelText: '请粘贴离线授权凭证',
+                    hintText: '支持完整 License JSON 或 Base64 编码凭证',
+                    border: const OutlineInputBorder(),
+                    errorText: errText.isEmpty ? null : errText,
+                  ),
+                ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        if (activated)
+          dialogButton('检查更新', isOutline: true, onPressed: () {
+            close();
+            checkCustomUpdate(silentIfLatest: false);
+          }),
+        dialogButton('关闭', isOutline: true, onPressed: loading ? null : close),
+        if (!activated)
+          dialogButton(
+            loading ? '激活中...' : '立即激活',
+            onPressed: loading ? null : doActivate,
+          ),
+      ],
+    );
+  });
+}
+
+void _showActivationSuccessDialog(String initPw) {
+  gFFI.dialogManager.show((setState, close, context) {
+    return CustomAlertDialog(
+      title: const Text('激活成功'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('专属中继服务已开启，以下初始固定密码仅本次显示（激活后台不留存），请妥善记录：'),
+            const SizedBox(height: 10),
+            if (initPw.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.blueGrey.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: SelectableText(
+                        initPw,
+                        style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            fontFamily: 'monospace'),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '复制密码',
+                      icon: const Icon(Icons.copy, size: 18),
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: initPw));
+                        showToast('已复制固定密码');
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 8),
+            const Text(
+              '提示：您随时可以在“安全设置”中修改固定密码，或切换为“仅使用一次性密码”，原密码将立即失效。',
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        dialogButton('我已记录', onPressed: close),
+      ],
+    );
+  });
+}
+
+Future<void> checkCustomUpdate({required bool silentIfLatest}) async {
+  try {
+    final raw = await bind.mainCustomCheckUpdate();
+    final res = jsonDecode(raw) as Map<String, dynamic>;
+    if (res['has_update'] != true) {
+      if (!silentIfLatest) {
+        final err = (res['error'] ?? '').toString();
+        showToast(err.isNotEmpty ? err : '当前已是最新版本');
+      }
+      return;
+    }
+    final tag = (res['tag_name'] ?? '').toString();
+    final dlUrl = (res['download_url'] ?? '').toString();
+    final shaUrl = (res['sha256_url'] ?? '').toString();
+    var downloading = false;
+    var errText = '';
+
+    gFFI.dialogManager.show((setState, close, context) {
+      Future<void> startUpgrade() async {
+        setState(() {
+          downloading = true;
+          errText = '';
+        });
+        try {
+          final upRaw = await bind.mainCustomInstallUpdate(
+              downloadUrl: dlUrl, sha256Url: shaUrl);
+          final upRes = jsonDecode(upRaw) as Map<String, dynamic>;
+          if (upRes['ok'] == true) {
+            close();
+            exit(0);
+          } else {
+            setState(() {
+              downloading = false;
+              errText = (upRes['error'] ?? '升级失败').toString();
+            });
+          }
+        } catch (e) {
+          setState(() {
+            downloading = false;
+            errText = '升级异常: $e';
+          });
+        }
+      }
+
+      return CustomAlertDialog(
+        title: Text('发现新版本 $tag'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('检测到新版本发布，校验 SHA-256 后将自动覆盖升级并重启。'),
+            if (errText.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(errText, style: const TextStyle(color: Colors.red, fontSize: 12)),
+            ]
+          ],
+        ),
+        actions: [
+          dialogButton('暂不更新', isOutline: true, onPressed: downloading ? null : close),
+          dialogButton(
+            downloading ? '下载校验中...' : '立即升级',
+            onPressed: downloading ? null : startUpgrade,
+          ),
+        ],
+      );
+    });
+  } catch (e) {
+    if (!silentIfLatest) showToast('检查更新失败: $e');
+  }
+}
+
+Widget buildCustomActivationButton(VoidCallback onRefresh) {
+  final activated = isCustomActivated();
+  return InkWell(
+    onTap: () => showCustomActivationDialog(onRefresh),
+    borderRadius: BorderRadius.circular(12),
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      margin: const EdgeInsets.only(right: 6, top: 2),
+      decoration: BoxDecoration(
+        color: activated
+            ? Colors.green.withOpacity(0.14)
+            : MyTheme.accent.withOpacity(0.14),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: activated ? Colors.green : MyTheme.accent,
+          width: 0.8,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            activated ? Icons.verified : Icons.vpn_key_outlined,
+            size: 13,
+            color: activated ? Colors.green : MyTheme.accent,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            activated ? '已激活' : '激活',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: activated ? Colors.green : MyTheme.accent,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
