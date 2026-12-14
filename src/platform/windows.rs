@@ -3975,7 +3975,7 @@ fn kill_process_by_pids(name: &str, pids: Vec<Pid>) -> ResultType<()> {
                 bail!("Failed to kill the process, the names are mismatched.");
             }
             if !process.kill() {
-                bail!("Failed to kill the process");
+                log::warn!("kill() returned false for pid {} (may have already exited); elevated taskkill will clean up", pid);
             }
         } else {
             bail!("Failed to kill the process, the pid is not found");
