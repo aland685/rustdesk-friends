@@ -86,15 +86,27 @@ pub fn get_machine_id() -> String {
     digest.chars().take(32).collect()
 }
 
+#[cfg(windows)]
+fn legacy_license_dir() -> Option<PathBuf> {
+    std::env::var("LOCALAPPDATA")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(|s| PathBuf::from(s).join("RustDeskCustom"))
+}
+
 fn license_file_path() -> PathBuf {
     #[cfg(windows)]
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        if !local.is_empty() {
-            return PathBuf::from(local)
-                .join("RustDeskCustom")
-                .join("license.json");
-        }
+    {
+        let prog_data = std::env::var("ProgramData")
+            .or_else(|_| std::env::var("ALLUSERSPROFILE"))
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| r"C:\ProgramData".to_owned());
+        return PathBuf::from(prog_data)
+            .join("RustDeskCustom")
+            .join("license.json");
     }
+    #[cfg(not(windows))]
     Config::path("")
         .parent()
         .map(|p| p.join("custom_license.json"))
@@ -202,6 +214,11 @@ pub fn get_remote_config() -> Option<RemoteConfigPayload> {
 fn clear_local_activation_files() {
     let _ = std::fs::remove_file(license_file_path());
     let _ = std::fs::remove_file(remote_config_file_path());
+    #[cfg(windows)]
+    if let Some(dir) = legacy_license_dir() {
+        let _ = std::fs::remove_file(dir.join("license.json"));
+        let _ = std::fs::remove_file(dir.join("remote_config.dat"));
+    }
     if let Ok(mut guard) = ACTIVATED_CACHE.write() {
         *guard = Some(false);
     }
@@ -245,7 +262,34 @@ fn verify_license(lic: &LicensePayload) -> Result<(), String> {
     Ok(())
 }
 
+fn migrate_legacy_license_if_needed() {
+    #[cfg(windows)]
+    {
+        let target_lic = license_file_path();
+        if target_lic.exists() {
+            return;
+        }
+        let Some(legacy_dir) = legacy_license_dir() else {
+            return;
+        };
+        let legacy_lic = legacy_dir.join("license.json");
+        if !legacy_lic.exists() {
+            return;
+        }
+        if let Some(parent) = target_lic.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::copy(&legacy_lic, &target_lic).is_ok() {
+            let legacy_rc = legacy_dir.join("remote_config.dat");
+            if legacy_rc.exists() {
+                let _ = std::fs::copy(&legacy_rc, remote_config_file_path());
+            }
+        }
+    }
+}
+
 fn load_valid_license() -> Option<LicensePayload> {
+    migrate_legacy_license_if_needed();
     let path = license_file_path();
     let content = std::fs::read_to_string(path).ok()?;
     let lic: LicensePayload = serde_json::from_str(&content).ok()?;

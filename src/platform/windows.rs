@@ -1998,6 +1998,7 @@ pub fn uninstall_me(kill_self: bool) -> ResultType<()> {
         "\r\n    timeout /t 1 /nobreak >nul\r\n    if exist \"{install_path}\" rd /s /q \"{install_path}\"\r\n    if exist \"%APPDATA%\\{app_name}\" rd /s /q \"%APPDATA%\\{app_name}\"\r\n    if exist \"%LOCALAPPDATA%\\{app_name}\" rd /s /q \"%LOCALAPPDATA%\\{app_name}\"\r\n    if exist \"%WINDIR%\\ServiceProfiles\\LocalService\\AppData\\Roaming\\{app_name}\" rd /s /q \"%WINDIR%\\ServiceProfiles\\LocalService\\AppData\\Roaming\\{app_name}\"\r\n    if exist \"%WINDIR%\\ServiceProfiles\\LocalService\\AppData\\Local\\{app_name}\" rd /s /q \"%WINDIR%\\ServiceProfiles\\LocalService\\AppData\\Local\\{app_name}\"\r\n    if exist \"%WINDIR%\\System32\\config\\systemprofile\\AppData\\Roaming\\{app_name}\" rd /s /q \"%WINDIR%\\System32\\config\\systemprofile\\AppData\\Roaming\\{app_name}\"\r\n",
     ));
     if remove_custom_license {
+        cmds.push_str("    if exist \"%ProgramData%\\RustDeskCustom\" rd /s /q \"%ProgramData%\\RustDeskCustom\"\r\n");
         cmds.push_str("    if exist \"%LOCALAPPDATA%\\RustDeskCustom\" rd /s /q \"%LOCALAPPDATA%\\RustDeskCustom\"\r\n");
     }
     run_cmds(cmds, true, "uninstall")
