@@ -602,25 +602,13 @@ class _GeneralState extends State<_General> {
             ),
           ),
       ],
-      if (!isWeb && !bind.isCustomClient()) ...[
+      if (!isWeb && !bind.isCustomClient())
         _OptionCheckBox(
           context,
           'Check for software update on startup',
           kOptionEnableCheckUpdate,
           isServer: false,
         ),
-        Padding(
-          padding: const EdgeInsets.only(left: _kContentHMargin, top: 4, bottom: 8),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
-              icon: const Icon(Icons.system_update_alt, size: 16),
-              label: const Text('立即检查更新'),
-              onPressed: () => checkCustomUpdate(silentIfLatest: false),
-            ),
-          ),
-        ),
-      ],
       if (isWindows && !outgoingOnly)
         _OptionCheckBox(
           context,
@@ -2698,6 +2686,20 @@ class _AboutState extends State<_About> {
                     translate('Website'),
                     style: linkStyle,
                   ).marginSymmetric(vertical: 4.0)),
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.symmetric(vertical: 6.0),
+                padding: const EdgeInsets.all(10.0),
+                decoration: BoxDecoration(
+                  color: Colors.orange.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: Colors.orange.withOpacity(0.4)),
+                ),
+                child: const Text(
+                  '声明：本版本为私人编译版本，仅限作者身边亲友内部使用；如您不认识发布者，建议立即删除并前往官方（rustdesk.com）下载原版。',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                ),
+              ),
               Container(
                 decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
                 padding:

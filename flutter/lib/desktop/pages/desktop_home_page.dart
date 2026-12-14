@@ -224,6 +224,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            Obx(() => buildCustomCheckUpdateButton()),
                             buildCustomActivationButton(() => setState(() {})),
                             buildPopupMenu(context),
                           ],
@@ -709,6 +710,16 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     showFirstRunNoticeAndCheckUpdate(() {
       if (mounted) setState(() {});
     });
+    if (isWindows &&
+        !bind.isDisableInstallation() &&
+        bind.mainIsInstalled() &&
+        !bind.isOutgoingOnly() &&
+        !mainGetBoolOptionSync(kOptionStopService) &&
+        !bind.mainIsInstalledDaemon(prompt: false)) {
+      Future.delayed(const Duration(milliseconds: 600), () async {
+        await start_service(false);
+      });
+    }
     _updateTimer = periodic_immediate(const Duration(seconds: 1), () async {
       await gFFI.serverModel.fetchID();
       final error = await bind.mainGetError();

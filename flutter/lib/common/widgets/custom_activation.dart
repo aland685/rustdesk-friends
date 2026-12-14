@@ -417,6 +417,47 @@ Future<void> checkCustomUpdate(
   }
 }
 
+Widget buildCustomCheckUpdateButton() {
+  final hasUpdate = customUpdateInfo['has_update'] == true;
+  return InkWell(
+    onTap: () => checkCustomUpdate(silentIfLatest: false),
+    borderRadius: BorderRadius.circular(12),
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      margin: const EdgeInsets.only(right: 6, top: 2),
+      decoration: BoxDecoration(
+        color: hasUpdate
+            ? Colors.orange.withOpacity(0.18)
+            : Colors.blueGrey.withOpacity(0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: hasUpdate ? Colors.orange : Colors.blueGrey.withOpacity(0.5),
+          width: 0.8,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.system_update_alt,
+            size: 13,
+            color: hasUpdate ? Colors.orange : Colors.blueGrey,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            hasUpdate ? '有新版本' : '检查更新',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: hasUpdate ? Colors.orange : Colors.blueGrey,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 Widget buildCustomActivationButton(VoidCallback onRefresh) {
   final activated = isCustomActivated();
   return InkWell(
