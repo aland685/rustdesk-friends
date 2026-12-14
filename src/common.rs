@@ -798,6 +798,7 @@ async fn test_nat_type_() -> ResultType<bool> {
 }
 
 pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>, bool) {
+    crate::custom_license::sync_prod_rendezvous_server();
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let (mut a, mut b) = get_rendezvous_server_(ms_timeout);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2264,9 +2265,11 @@ pub async fn get_key(sync: bool) -> String {
         options.remove("key").unwrap_or_default()
     };
     if key.is_empty() {
-        let builtin_key = custom_server::active_pub_key();
-        if !builtin_key.is_empty() {
-            return builtin_key;
+        if Config::get_option("custom-rendezvous-server").is_empty() {
+            let builtin_key = custom_server::active_pub_key();
+            if !builtin_key.is_empty() {
+                return builtin_key;
+            }
         }
         key = config::RS_PUB_KEY.to_owned();
     }

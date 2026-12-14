@@ -1007,12 +1007,14 @@ async fn handle(data: Data, stream: &mut Connection) {
                 } else if name == "salt" {
                     value = Some(Config::get_salt());
                 } else if name == "rendezvous_server" {
+                    crate::custom_license::sync_prod_rendezvous_server();
                     value = Some(format!(
                         "{},{}",
                         Config::get_rendezvous_server(),
                         Config::get_rendezvous_servers().join(",")
                     ));
                 } else if name == "rendezvous_servers" {
+                    crate::custom_license::sync_prod_rendezvous_server();
                     value = Some(Config::get_rendezvous_servers().join(","));
                 } else if name == "fingerprint" {
                     value = if Config::get_key_confirmed() {
@@ -1109,6 +1111,7 @@ async fn handle(data: Data, stream: &mut Connection) {
             }
             Some(value) => {
                 let _chk = CheckIfRestart::new();
+                crate::custom_license::sync_prod_rendezvous_server();
                 let _nat = CheckTestNatType::new();
                 if let Some(v) = value.get("privacy-mode-impl-key") {
                     crate::privacy_mode::switch(v);

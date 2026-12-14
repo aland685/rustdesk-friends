@@ -224,7 +224,6 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Obx(() => buildCustomCheckUpdateButton()),
                             buildCustomActivationButton(() => setState(() {})),
                             buildPopupMenu(context),
                           ],

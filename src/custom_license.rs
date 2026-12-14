@@ -7,7 +7,7 @@ use hbb_common::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::RwLock,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -25,8 +25,24 @@ const VERIFY_ENDPOINTS: [&str; 2] = [
 const DEFAULT_UPDATE_REPO: &str = "aland685/rustdesk-friends";
 const RELAY_RELEASE_BASE: &str = "https://updaterelay.567898.xyz";
 
-static ACTIVATED_CACHE: RwLock<Option<bool>> = RwLock::new(None);
-static REMOTE_CFG_CACHE: RwLock<Option<Option<RemoteConfigPayload>>> = RwLock::new(None);
+static ACTIVATED_CACHE: RwLock<Option<(Option<SystemTime>, bool)>> = RwLock::new(None);
+static REMOTE_CFG_CACHE: RwLock<Option<(Option<SystemTime>, Option<RemoteConfigPayload>)>> =
+    RwLock::new(None);
+
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+pub fn sync_prod_rendezvous_server() -> bool {
+    let target = crate::common::custom_server::active_id_server();
+    if let Ok(mut guard) = hbb_common::config::PROD_RENDEZVOUS_SERVER.write() {
+        if *guard != target {
+            *guard = target;
+            return true;
+        }
+    }
+    false
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteConfigPayload {
@@ -179,9 +195,11 @@ fn save_remote_config_if_valid(rc: &RemoteConfigPayload) {
         let _ = std::fs::create_dir_all(parent);
     }
     if std::fs::write(&path, enc).is_ok() {
+        let mtime = file_mtime(&path);
         if let Ok(mut guard) = REMOTE_CFG_CACHE.write() {
-            *guard = Some(Some(rc.clone()));
+            *guard = Some((mtime, Some(rc.clone())));
         }
+        sync_prod_rendezvous_server();
     }
 }
 
@@ -189,13 +207,17 @@ pub fn get_remote_config() -> Option<RemoteConfigPayload> {
     if !is_activated() {
         return None;
     }
+    let path = remote_config_file_path();
+    let mtime = file_mtime(&path);
     if let Ok(guard) = REMOTE_CFG_CACHE.read() {
-        if let Some(cached) = &*guard {
-            return cached.clone();
+        if let Some((cached_mtime, ref cached)) = *guard {
+            if cached_mtime == mtime {
+                return cached.clone();
+            }
         }
     }
     let loaded = (|| {
-        let raw = std::fs::read(remote_config_file_path()).ok()?;
+        let raw = std::fs::read(&path).ok()?;
         let body = raw.strip_prefix(b"RDCF1")?;
         let plain = remote_config_xor_transform(body);
         let rc: RemoteConfigPayload = serde_json::from_slice(&plain).ok()?;
@@ -206,7 +228,7 @@ pub fn get_remote_config() -> Option<RemoteConfigPayload> {
         }
     })();
     if let Ok(mut guard) = REMOTE_CFG_CACHE.write() {
-        *guard = Some(loaded.clone());
+        *guard = Some((mtime, loaded.clone()));
     }
     loaded
 }
@@ -220,11 +242,12 @@ fn clear_local_activation_files() {
         let _ = std::fs::remove_file(dir.join("remote_config.dat"));
     }
     if let Ok(mut guard) = ACTIVATED_CACHE.write() {
-        *guard = Some(false);
+        *guard = Some((None, false));
     }
     if let Ok(mut guard) = REMOTE_CFG_CACHE.write() {
-        *guard = Some(None);
+        *guard = Some((None, None));
     }
+    sync_prod_rendezvous_server();
 }
 
 fn verify_license(lic: &LicensePayload) -> Result<(), String> {
@@ -279,10 +302,12 @@ fn migrate_legacy_license_if_needed() {
         if let Some(parent) = target_lic.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if std::fs::copy(&legacy_lic, &target_lic).is_ok() {
-            let legacy_rc = legacy_dir.join("remote_config.dat");
-            if legacy_rc.exists() {
-                let _ = std::fs::copy(&legacy_rc, remote_config_file_path());
+        if let Ok(bytes) = std::fs::read(&legacy_lic) {
+            if std::fs::write(&target_lic, bytes).is_ok() {
+                let legacy_rc = legacy_dir.join("remote_config.dat");
+                if let Ok(rc_bytes) = std::fs::read(&legacy_rc) {
+                    let _ = std::fs::write(remote_config_file_path(), rc_bytes);
+                }
             }
         }
     }
@@ -301,14 +326,20 @@ fn load_valid_license() -> Option<LicensePayload> {
 }
 
 pub fn is_activated() -> bool {
+    migrate_legacy_license_if_needed();
+    let path = license_file_path();
+    let mtime = file_mtime(&path);
     if let Ok(guard) = ACTIVATED_CACHE.read() {
-        if let Some(cached) = *guard {
-            return cached;
+        if let Some((cached_mtime, cached)) = *guard {
+            if cached_mtime == mtime {
+                return cached;
+            }
         }
     }
     let valid = load_valid_license().is_some();
+    let mtime = file_mtime(&path);
     if let Ok(mut guard) = ACTIVATED_CACHE.write() {
-        *guard = Some(valid);
+        *guard = Some((mtime, valid));
     }
     valid
 }
@@ -357,9 +388,11 @@ fn save_and_init_password(lic: &LicensePayload) -> Result<String, String> {
     }
     let json_str = serde_json::to_string_pretty(lic).map_err(|_| "凭证序列化失败".to_owned())?;
     std::fs::write(&path, json_str).map_err(|e| format!("保存激活凭证失败: {e}"))?;
+    let mtime = file_mtime(&path);
     if let Ok(mut guard) = ACTIVATED_CACHE.write() {
-        *guard = Some(true);
+        *guard = Some((mtime, true));
     }
+    sync_prod_rendezvous_server();
     let init_password = generate_random_password(12);
     let pw_ok = crate::ui_interface::set_permanent_password_with_result(init_password.clone());
     Ok(if pw_ok { init_password } else { String::new() })
@@ -472,12 +505,14 @@ pub fn activate_with_code(code: String) -> String {
                             })
                             .to_string();
                         }
+                        let mtime = file_mtime(&path);
                         if let Ok(mut guard) = ACTIVATED_CACHE.write() {
-                            *guard = Some(true);
+                            *guard = Some((mtime, true));
                         }
                         if let Some(rc) = data.remote_config.as_ref() {
                             save_remote_config_if_valid(rc);
                         }
+                        sync_prod_rendezvous_server();
                         let pw_ok =
                             crate::ui_interface::set_permanent_password_with_result(init_password.clone());
                         return serde_json::json!({
@@ -534,11 +569,23 @@ pub fn startup_silent_verify() -> String {
                             }
                         }
                     }
+                    let mut config_updated = false;
                     if let Some(rc) = data.remote_config.as_ref() {
+                        if rc.config_version != current_cfg_ver {
+                            config_updated = true;
+                        }
                         save_remote_config_if_valid(rc);
                     }
-                    return serde_json::json!({"checked": true, "valid": true, "revoked": false})
-                        .to_string();
+                    if sync_prod_rendezvous_server() {
+                        config_updated = true;
+                    }
+                    return serde_json::json!({
+                        "checked": true,
+                        "valid": true,
+                        "revoked": false,
+                        "config_updated": config_updated
+                    })
+                    .to_string();
                 } else if !data.ok {
                     clear_local_activation_files();
                     return serde_json::json!({"checked": true, "valid": false, "revoked": true})
@@ -754,17 +801,37 @@ pub fn download_and_install_update(download_url: String, sha256_url: String) -> 
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        if let Ok(cur_exe) = std::env::current_exe() {
-            if crate::platform::is_installed() {
-                let _ = std::process::Command::new(&temp_exe)
-                    .arg("--silent-install")
-                    .spawn();
-            } else {
+        if crate::platform::is_installed() {
+            let Some(temp_str) = temp_exe.to_str() else {
+                return serde_json::json!({"ok": false, "error": "临时路径编码无效"}).to_string();
+            };
+            match crate::platform::update_to_verified(temp_str, &expected_sha, bytes.len() as u64) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&temp_exe);
+                    return serde_json::json!({"ok": true, "installed": true, "error": ""})
+                        .to_string();
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&temp_exe);
+                    return serde_json::json!({
+                        "ok": false,
+                        "error": format!("启动升级程序失败: {e}")
+                    })
+                    .to_string();
+                }
+            }
+        } else {
+            let target_exe = std::env::var("RUSTDESK_PORTABLE_EXE")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| std::env::current_exe().ok());
+            if let Some(cur_exe) = target_exe {
                 let pid = std::process::id();
                 let script = format!(
                     "Start-Sleep -Milliseconds 600; \
                      while (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 300 }}; \
-                     Copy-Item -Force '{}' '{}'; \
+                     Move-Item -Force '{}' '{}'; \
                      Start-Process '{}'",
                     temp_exe.display(),
                     cur_exe.display(),
@@ -778,5 +845,5 @@ pub fn download_and_install_update(download_url: String, sha256_url: String) -> 
         }
     }
 
-    serde_json::json!({"ok": true, "error": ""}).to_string()
+    serde_json::json!({"ok": true, "installed": false, "error": ""}).to_string()
 }

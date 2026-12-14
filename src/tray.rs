@@ -198,6 +198,7 @@ fn make_tray() -> hbb_common::ResultType<()> {
                     .map(|t| t.set_visible(false));
                 #[cfg(windows)]
                 {
+                    crate::platform::windows::close_main_window_processes();
                     let _ = crate::platform::uninstall_service(false, false);
                 }
                 *control_flow = ControlFlow::Exit;

@@ -1658,7 +1658,11 @@ impl Client {
         key: &str,
         conn: &mut Stream,
     ) -> ResultType<Option<Vec<u8>>> {
-        let builtin_key = crate::common::custom_server::active_pub_key();
+        let builtin_key = if Config::get_option("custom-rendezvous-server").is_empty() {
+            crate::common::custom_server::active_pub_key()
+        } else {
+            String::new()
+        };
         let rs_pk = get_rs_pk(if key.is_empty() {
             if !builtin_key.is_empty() {
                 &builtin_key

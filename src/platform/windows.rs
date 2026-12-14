@@ -1950,6 +1950,17 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
     ))
 }
 
+pub fn close_main_window_processes() {
+    use std::os::windows::process::CommandExt;
+    let app_exe = format!("{}.exe", crate::get_app_name());
+    for pid in crate::platform::get_pids_of_process_with_args::<_, &str>(&app_exe, &[]) {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid.as_u32().to_string()])
+            .creation_flags(0x08000000)
+            .status();
+    }
+}
+
 pub fn uninstall_me(kill_self: bool) -> ResultType<()> {
     use winapi::um::winuser::{
         MessageBoxW, IDCANCEL, IDNO, MB_ICONQUESTION, MB_TOPMOST, MB_YESNOCANCEL,

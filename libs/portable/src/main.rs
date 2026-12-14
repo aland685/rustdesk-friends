@@ -247,6 +247,7 @@ fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
     }
 
     cmd.env(APPNAME_RUNTIME_ENV_KEY, exe_name);
+    cmd.env("RUSTDESK_PORTABLE_EXE", &exe);
     if use_null_stdio() {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -301,7 +302,9 @@ fn main() -> Result<(), String> {
     if let Some(exe) = setup(
         reader,
         None,
-        click_setup || args.contains(&"--silent-install".to_owned()),
+        click_setup
+            || args.contains(&"--silent-install".to_owned())
+            || args.contains(&"--update".to_owned()),
         &args,
         &mut ui,
     ) {

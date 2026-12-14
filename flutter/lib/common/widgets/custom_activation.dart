@@ -30,13 +30,13 @@ Future<void> _runSilentVerify(VoidCallback onRefresh) async {
   try {
     final raw = await bind.mainCustomSilentVerify();
     final res = jsonDecode(raw) as Map<String, dynamic>;
-    if (res['revoked'] == true) {
+    if (res['revoked'] == true || res['config_updated'] == true) {
       final curHost = bind.mainGetOptionSync(key: 'custom-rendezvous-server');
-      if (curHost.isEmpty) {
-        await bind.mainSetOption(key: 'custom-rendezvous-server', value: '');
-      }
+      await bind.mainSetOption(key: 'custom-rendezvous-server', value: curHost);
       onRefresh();
-      showToast('本机激活凭证已失效或被吊销，已切换为普通模式');
+      if (res['revoked'] == true) {
+        showToast('本机激活凭证已失效或被吊销，已切换为普通模式');
+      }
     }
   } catch (_) {}
 }
@@ -120,9 +120,7 @@ void showCustomActivationDialog(VoidCallback? onRefresh) {
         final res = jsonDecode(raw) as Map<String, dynamic>;
         if (res['ok'] == true) {
           final curHost = bind.mainGetOptionSync(key: 'custom-rendezvous-server');
-          if (curHost.isEmpty) {
-            await bind.mainSetOption(key: 'custom-rendezvous-server', value: '');
-          }
+          await bind.mainSetOption(key: 'custom-rendezvous-server', value: curHost);
           close();
           onRefresh?.call();
           final initPw = (res['init_password'] ?? '').toString();
@@ -254,11 +252,10 @@ void showCustomActivationDialog(VoidCallback? onRefresh) {
         ),
       ),
       actions: [
-        if (activated)
-          dialogButton('检查更新', isOutline: true, onPressed: () {
-            close();
-            checkCustomUpdate(silentIfLatest: false);
-          }),
+        dialogButton('检查更新', isOutline: true, onPressed: loading ? null : () {
+          close();
+          checkCustomUpdate(silentIfLatest: false);
+        }),
         dialogButton('关闭', isOutline: true, onPressed: loading ? null : close),
         if (!activated)
           dialogButton(
@@ -353,7 +350,9 @@ void _showCustomUpdateDialog(String tag, String dlUrl, String shaUrl) {
         final upRes = jsonDecode(upRaw) as Map<String, dynamic>;
         if (upRes['ok'] == true) {
           close();
-          exit(0);
+          if (upRes['installed'] != true) {
+            exit(0);
+          }
         } else {
           setState(() {
             downloading = false;
