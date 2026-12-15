@@ -3734,11 +3734,24 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
     // while I cannot find them by `tasklist` or the methods above.
     // There's should be 4 processes running: service, server, tray and main window.
     // But only 2 processes are shown in the tasklist.
+    let prep_locked_files_cmd = {
+        let escaped_path = path.replace('\'', "''");
+        let escaped_src_dir = PathBuf::from(&src_exe)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default()
+            .replace('\'', "''");
+        format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$dst = '{escaped_path}'; $src = '{escaped_src_dir}'; if ($dst.TrimEnd('\\') -ne $src.TrimEnd('\\')) {{ $old = Join-Path $dst '_old_update'; if (Test-Path $old) {{ Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue }}; New-Item -ItemType Directory -Path $old -Force | Out-Null; Get-ChildItem $dst -File -ErrorAction SilentlyContinue | Where-Object {{ $_.Extension -in '.exe','.dll' }} | ForEach-Object {{ try {{ [IO.File]::OpenWrite($_.FullName).Close() }} catch {{ Move-Item -Path $_.FullName -Destination (Join-Path $old $_.Name) -Force -ErrorAction SilentlyContinue }} }} }}\""
+        )
+    };
     let cmds = format!(
         "
 chcp 65001
-sc stop {app_name}
+net stop {app_name} /y
 taskkill /F /IM {app_name}.exe{filter}
+ping -n 2 127.0.0.1 > nul
+{prep_locked_files_cmd}
 {reg_cmd}
 {copy_exe}
 {rename_exe}
