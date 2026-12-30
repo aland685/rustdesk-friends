@@ -622,7 +622,7 @@ fn parse_ver(v: &str) -> Vec<u32> {
     v.trim()
         .trim_start_matches(['v', 'V'])
         .split(['.', '-', '+'])
-        .take(3)
+        .take(4)
         .map(|s| s.parse::<u32>().unwrap_or(0))
         .collect()
 }
@@ -630,7 +630,7 @@ fn parse_ver(v: &str) -> Vec<u32> {
 fn is_newer_version(remote_tag: &str, local_ver: &str) -> bool {
     let r = parse_ver(remote_tag);
     let l = parse_ver(local_ver);
-    for i in 0..3 {
+    for i in 0..4 {
         let rv = r.get(i).copied().unwrap_or(0);
         let lv = l.get(i).copied().unwrap_or(0);
         if rv > lv {
