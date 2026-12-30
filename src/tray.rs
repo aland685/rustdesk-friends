@@ -199,7 +199,14 @@ fn make_tray() -> hbb_common::ResultType<()> {
                 #[cfg(windows)]
                 {
                     crate::platform::windows::close_main_window_processes();
-                    let _ = crate::platform::uninstall_service(false, false);
+                    if crate::platform::windows::stop_service_only() {
+                        let _ = _tray_icon
+                            .lock()
+                            .unwrap()
+                            .as_mut()
+                            .map(|t| t.set_visible(true));
+                        return;
+                    }
                 }
                 *control_flow = ControlFlow::Exit;
                 return;

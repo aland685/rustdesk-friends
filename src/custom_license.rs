@@ -25,7 +25,7 @@ const VERIFY_ENDPOINTS: [&str; 2] = [
 const DEFAULT_UPDATE_REPO: &str = "aland685/rustdesk-friends";
 const RELAY_RELEASE_BASE: &str = "https://updaterelay.567898.xyz";
 
-static ACTIVATED_CACHE: RwLock<Option<(Option<SystemTime>, bool)>> = RwLock::new(None);
+static ACTIVATED_CACHE: RwLock<Option<(Option<SystemTime>, bool, i64)>> = RwLock::new(None);
 static REMOTE_CFG_CACHE: RwLock<Option<(Option<SystemTime>, Option<RemoteConfigPayload>)>> =
     RwLock::new(None);
 
@@ -242,7 +242,7 @@ fn clear_local_activation_files() {
         let _ = std::fs::remove_file(dir.join("remote_config.dat"));
     }
     if let Ok(mut guard) = ACTIVATED_CACHE.write() {
-        *guard = Some((None, false));
+        *guard = Some((None, false, 0));
     }
     if let Ok(mut guard) = REMOTE_CFG_CACHE.write() {
         *guard = Some((None, None));
@@ -330,16 +330,20 @@ pub fn is_activated() -> bool {
     let path = license_file_path();
     let mtime = file_mtime(&path);
     if let Ok(guard) = ACTIVATED_CACHE.read() {
-        if let Some((cached_mtime, cached)) = *guard {
+        if let Some((cached_mtime, cached, expires_at)) = *guard {
             if cached_mtime == mtime {
-                return cached;
+                if !cached || expires_at == 0 || now_unix() <= expires_at {
+                    return cached;
+                }
             }
         }
     }
-    let valid = load_valid_license().is_some();
+    let lic = load_valid_license();
+    let valid = lic.is_some();
+    let expires_at = lic.map(|l| l.expires_at).unwrap_or(0);
     let mtime = file_mtime(&path);
     if let Ok(mut guard) = ACTIVATED_CACHE.write() {
-        *guard = Some((mtime, valid));
+        *guard = Some((mtime, valid, expires_at));
     }
     valid
 }
@@ -350,9 +354,11 @@ pub fn get_status_json() -> String {
     let code_masked = lic
         .as_ref()
         .map(|l| {
-            let c = l.code.as_str();
-            if c.len() > 8 {
-                format!("{}****{}", &c[..4], &c[c.len() - 4..])
+            let chars: Vec<char> = l.code.chars().collect();
+            if chars.len() > 8 {
+                let prefix: String = chars[..4].iter().collect();
+                let suffix: String = chars[chars.len() - 4..].iter().collect();
+                format!("{prefix}****{suffix}")
             } else {
                 "****".to_owned()
             }
@@ -390,7 +396,7 @@ fn save_and_init_password(lic: &LicensePayload) -> Result<String, String> {
     std::fs::write(&path, json_str).map_err(|e| format!("保存激活凭证失败: {e}"))?;
     let mtime = file_mtime(&path);
     if let Ok(mut guard) = ACTIVATED_CACHE.write() {
-        *guard = Some((mtime, true));
+        *guard = Some((mtime, true, lic.expires_at));
     }
     sync_prod_rendezvous_server();
     let init_password = generate_random_password(12);
@@ -507,7 +513,7 @@ pub fn activate_with_code(code: String) -> String {
                         }
                         let mtime = file_mtime(&path);
                         if let Ok(mut guard) = ACTIVATED_CACHE.write() {
-                            *guard = Some((mtime, true));
+                            *guard = Some((mtime, true, lic.expires_at));
                         }
                         if let Some(rc) = data.remote_config.as_ref() {
                             save_remote_config_if_valid(rc);
@@ -747,6 +753,38 @@ fn write_update_progress(stage: &str, downloaded: u64, total: u64, message: &str
     let _ = std::fs::write(&progress_path, payload);
 }
 
+fn build_download_candidates(url: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    let primary = url.trim();
+    if !primary.is_empty() {
+        urls.push(primary.to_owned());
+    }
+    if let Some(rest) = primary.strip_prefix("https://github.com/") {
+        if let Some((repo, tail)) = rest.split_once("/releases/download/") {
+            let mut relay_bases = Vec::new();
+            if let Some(cfg) = get_remote_config() {
+                for relay in cfg.update_relays {
+                    let base = relay.trim().trim_end_matches('/').to_owned();
+                    if !base.is_empty() && !relay_bases.contains(&base) {
+                        relay_bases.push(base);
+                    }
+                }
+            }
+            let default_base = RELAY_RELEASE_BASE.trim_end_matches('/').to_owned();
+            if !relay_bases.contains(&default_base) {
+                relay_bases.push(default_base);
+            }
+            for base in relay_bases {
+                let candidate = format!("{base}/dl/{repo}/{tail}");
+                if !urls.contains(&candidate) {
+                    urls.push(candidate);
+                }
+            }
+        }
+    }
+    urls
+}
+
 pub fn download_and_install_update(download_url: String, sha256_url: String) -> String {
     use std::{
         io::{Read, Write},
@@ -759,7 +797,16 @@ pub fn download_and_install_update(download_url: String, sha256_url: String) -> 
             .to_string();
     }
     write_update_progress("sha256", 0, 0, "正在获取校验文件...");
+    let Ok(sha_client) = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("rustdesk-friends-updater/1.0")
+        .build()
+    else {
+        write_update_progress("error", 0, 0, "下载客户端初始化失败");
+        return serde_json::json!({"ok": false, "error": "下载客户端初始化失败"}).to_string();
+    };
     let Ok(client) = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(300))
         .user_agent("rustdesk-friends-updater/1.0")
         .build()
@@ -768,19 +815,27 @@ pub fn download_and_install_update(download_url: String, sha256_url: String) -> 
         return serde_json::json!({"ok": false, "error": "下载客户端初始化失败"}).to_string();
     };
 
-    let sha_text = match client.get(&sha256_url).send() {
-        Ok(r) if r.status().is_success() => r.text().unwrap_or_default(),
-        Ok(r) => {
-            let msg = format!("获取校验文件失败 HTTP {}", r.status());
-            write_update_progress("error", 0, 0, &msg);
-            return serde_json::json!({"ok": false, "error": msg}).to_string();
+    let sha_candidates = build_download_candidates(&sha256_url);
+    let mut sha_text = String::new();
+    let mut last_sha_err = String::from("下载校验文件失败");
+    for (idx, u) in sha_candidates.iter().enumerate() {
+        if idx > 0 {
+            write_update_progress("sha256", 0, 0, "主节点不可用，正在切换中转获取校验文件...");
         }
-        Err(e) => {
-            let msg = format!("下载校验文件失败: {e}");
-            write_update_progress("error", 0, 0, &msg);
-            return serde_json::json!({"ok": false, "error": msg}).to_string();
+        match sha_client.get(u).send() {
+            Ok(r) if r.status().is_success() => {
+                sha_text = r.text().unwrap_or_default();
+                last_sha_err.clear();
+                break;
+            }
+            Ok(r) => last_sha_err = format!("获取校验文件失败 HTTP {}", r.status()),
+            Err(e) => last_sha_err = format!("下载校验文件失败: {e}"),
         }
-    };
+    }
+    if !last_sha_err.is_empty() {
+        write_update_progress("error", 0, 0, &last_sha_err);
+        return serde_json::json!({"ok": false, "error": last_sha_err}).to_string();
+    }
     let expected_sha = sha_text
         .split_whitespace()
         .next()
@@ -793,73 +848,100 @@ pub fn download_and_install_update(download_url: String, sha256_url: String) -> 
             .to_string();
     }
 
-    write_update_progress("downloading", 0, 0, "正在连接下载服务器...");
-    let mut resp = match client.get(&download_url).send() {
-        Ok(r) if r.status().is_success() => r,
-        Ok(r) => {
-            let msg = format!("下载安装包失败 HTTP {}", r.status());
-            write_update_progress("error", 0, 0, &msg);
-            return serde_json::json!({"ok": false, "error": msg}).to_string();
-        }
-        Err(e) => {
-            let msg = format!("下载安装包失败: {e}");
-            write_update_progress("error", 0, 0, &msg);
-            return serde_json::json!({"ok": false, "error": msg}).to_string();
-        }
-    };
-
-    let total_size = resp.content_length().unwrap_or(0);
+    let dl_candidates = build_download_candidates(&download_url);
     let temp_exe = std::env::temp_dir().join("rustdesk_friends_update.exe");
-    let mut out_file = match std::fs::File::create(&temp_exe) {
-        Ok(f) => f,
-        Err(e) => {
-            let msg = format!("创建临时文件失败: {e}");
-            write_update_progress("error", 0, 0, &msg);
-            return serde_json::json!({"ok": false, "error": msg}).to_string();
-        }
-    };
-
-    let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
-    let mut buf = [0u8; 64 * 1024];
-    let mut last_report = Instant::now();
-    write_update_progress("downloading", 0, total_size, "正在下载安装包...");
+    let mut total_size: u64 = 0;
+    let mut actual_sha = String::new();
+    let mut last_dl_err = String::from("下载安装包失败");
 
-    loop {
-        match resp.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                if let Err(e) = out_file.write_all(&buf[..n]) {
-                    let _ = std::fs::remove_file(&temp_exe);
-                    let msg = format!("写入临时文件失败: {e}");
-                    write_update_progress("error", downloaded, total_size, &msg);
-                    return serde_json::json!({"ok": false, "error": msg}).to_string();
-                }
-                hasher.update(&buf[..n]);
-                downloaded = downloaded.saturating_add(n as u64);
-                if last_report.elapsed() >= Duration::from_millis(120) {
-                    write_update_progress("downloading", downloaded, total_size, "正在下载安装包...");
-                    last_report = Instant::now();
-                }
+    for (idx, u) in dl_candidates.iter().enumerate() {
+        let stage_msg = if idx == 0 {
+            "正在连接下载服务器..."
+        } else {
+            "主节点不可用，正在切换中转下载安装包..."
+        };
+        write_update_progress("downloading", 0, 0, stage_msg);
+        let mut resp = match client.get(u).send() {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                last_dl_err = format!("下载安装包失败 HTTP {}", r.status());
+                continue;
             }
             Err(e) => {
-                let _ = std::fs::remove_file(&temp_exe);
-                let msg = format!("读取安装包失败: {e}");
-                write_update_progress("error", downloaded, total_size, &msg);
+                last_dl_err = format!("下载安装包失败: {e}");
+                continue;
+            }
+        };
+
+        total_size = resp.content_length().unwrap_or(0);
+        let mut out_file = match std::fs::File::create(&temp_exe) {
+            Ok(f) => f,
+            Err(e) => {
+                let msg = format!("创建临时文件失败: {e}");
+                write_update_progress("error", 0, 0, &msg);
                 return serde_json::json!({"ok": false, "error": msg}).to_string();
             }
+        };
+
+        let mut hasher = Sha256::new();
+        downloaded = 0;
+        let mut buf = [0u8; 64 * 1024];
+        let mut last_report = Instant::now();
+        let dl_msg = if idx == 0 {
+            "正在下载安装包..."
+        } else {
+            "正在通过中转下载安装包..."
+        };
+        write_update_progress("downloading", 0, total_size, dl_msg);
+
+        let mut stream_ok = true;
+        loop {
+            match resp.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Err(e) = out_file.write_all(&buf[..n]) {
+                        let _ = std::fs::remove_file(&temp_exe);
+                        let msg = format!("写入临时文件失败: {e}");
+                        write_update_progress("error", downloaded, total_size, &msg);
+                        return serde_json::json!({"ok": false, "error": msg}).to_string();
+                    }
+                    hasher.update(&buf[..n]);
+                    downloaded = downloaded.saturating_add(n as u64);
+                    if last_report.elapsed() >= Duration::from_millis(120) {
+                        write_update_progress("downloading", downloaded, total_size, dl_msg);
+                        last_report = Instant::now();
+                    }
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&temp_exe);
+                    last_dl_err = format!("读取安装包失败: {e}");
+                    stream_ok = false;
+                    break;
+                }
+            }
         }
+        if !stream_ok {
+            continue;
+        }
+        if let Err(e) = out_file.flush() {
+            let _ = std::fs::remove_file(&temp_exe);
+            let msg = format!("刷新临时文件失败: {e}");
+            write_update_progress("error", downloaded, total_size, &msg);
+            return serde_json::json!({"ok": false, "error": msg}).to_string();
+        }
+        drop(out_file);
+        actual_sha = hex::encode(hasher.finalize()).to_lowercase();
+        last_dl_err.clear();
+        break;
     }
-    if let Err(e) = out_file.flush() {
-        let _ = std::fs::remove_file(&temp_exe);
-        let msg = format!("刷新临时文件失败: {e}");
-        write_update_progress("error", downloaded, total_size, &msg);
-        return serde_json::json!({"ok": false, "error": msg}).to_string();
+
+    if !last_dl_err.is_empty() {
+        write_update_progress("error", downloaded, total_size, &last_dl_err);
+        return serde_json::json!({"ok": false, "error": last_dl_err}).to_string();
     }
-    drop(out_file);
 
     write_update_progress("verifying", downloaded, total_size.max(downloaded), "正在校验 SHA-256...");
-    let actual_sha = hex::encode(hasher.finalize()).to_lowercase();
     if actual_sha != expected_sha {
         let _ = std::fs::remove_file(&temp_exe);
         write_update_progress("error", downloaded, total_size.max(downloaded), "安装包 SHA-256 校验不匹配，已中止更新");

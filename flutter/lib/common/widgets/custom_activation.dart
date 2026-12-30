@@ -384,6 +384,10 @@ void _showCustomUpdateDialog(String tag, String dlUrl, String shaUrl) {
       });
       stopProgressPolling();
       progressTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
+        if (!context.mounted) {
+          stopProgressPolling();
+          return;
+        }
         try {
           if (!progressFile.existsSync()) return;
           final raw = progressFile.readAsStringSync();
@@ -405,11 +409,11 @@ void _showCustomUpdateDialog(String tag, String dlUrl, String shaUrl) {
         stopProgressPolling();
         final upRes = jsonDecode(upRaw) as Map<String, dynamic>;
         if (upRes['ok'] == true) {
-          close();
+          if (context.mounted) close();
           if (upRes['installed'] != true) {
             exit(0);
           }
-        } else {
+        } else if (context.mounted) {
           setState(() {
             downloading = false;
             errText = (upRes['error'] ?? '升级失败').toString();
@@ -417,10 +421,12 @@ void _showCustomUpdateDialog(String tag, String dlUrl, String shaUrl) {
         }
       } catch (e) {
         stopProgressPolling();
-        setState(() {
-          downloading = false;
-          errText = '升级异常: $e';
-        });
+        if (context.mounted) {
+          setState(() {
+            downloading = false;
+            errText = '升级异常: $e';
+          });
+        }
       }
     }
 
@@ -437,46 +443,52 @@ void _showCustomUpdateDialog(String tag, String dlUrl, String shaUrl) {
 
     return CustomAlertDialog(
       title: Text('发现新版本 $tag'),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 380, maxWidth: 440),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('检测到专属更新通道新版本，校验 SHA-256 后将自动覆盖升级并重启。'),
-            if (downloading) ...[
-              const SizedBox(height: 14),
-              LinearProgressIndicator(value: indicatorValue),
-              const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(
-                      progressMsg.isEmpty ? '正在准备更新...' : progressMsg,
-                      style: const TextStyle(fontSize: 12),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  if (detailText.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    Text(
-                      detailText,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontFamily: 'monospace',
+      content: PopScope(
+        canPop: !downloading,
+        onPopInvoked: (didPop) {
+          if (didPop) stopProgressPolling();
+        },
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 380, maxWidth: 440),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('检测到专属更新通道新版本，校验 SHA-256 后将自动覆盖升级并重启。'),
+              if (downloading) ...[
+                const SizedBox(height: 14),
+                LinearProgressIndicator(value: indicatorValue),
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        progressMsg.isEmpty ? '正在准备更新...' : progressMsg,
+                        style: const TextStyle(fontSize: 12),
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
+                    if (detailText.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        detailText,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ],
                   ],
-                ],
-              ),
+                ),
+              ],
+              if (errText.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(errText,
+                    style: const TextStyle(color: Colors.red, fontSize: 12)),
+              ]
             ],
-            if (errText.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(errText,
-                  style: const TextStyle(color: Colors.red, fontSize: 12)),
-            ]
-          ],
+          ),
         ),
       ),
       actions: [
