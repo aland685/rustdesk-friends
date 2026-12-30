@@ -606,9 +606,17 @@ class QualityMonitor extends StatelessWidget {
                       _row(
                           "Codec", qualityMonitorModel.data.codecFormat ?? '-'),
                       _row("Chroma", qualityMonitorModel.data.chroma ?? '-'),
-                      if (qualityMonitorModel.webrtcTransport != null)
-                        _row("Transport",
-                            qualityMonitorModel.webrtcTransport!),
+                      if (qualityMonitorModel.connectionTransport != null)
+                        _row(
+                            "Transport",
+                            qualityMonitorModel.connectionTransport!,
+                            rightColor:
+                                qualityMonitorModel.isDirectConnection == true
+                                    ? Colors.green
+                                    : (qualityMonitorModel.isDirectConnection ==
+                                            false
+                                        ? Colors.amber
+                                        : Colors.white)),
                     ],
                   ),
                 )

@@ -334,19 +334,75 @@ void showCustomUpdateDialogFromInfo() {
   _showCustomUpdateDialog(tag, dlUrl, shaUrl);
 }
 
+String _formatBytes(int bytes) {
+  if (bytes <= 0) return '0 B';
+  const kb = 1024;
+  const mb = 1024 * 1024;
+  if (bytes >= mb) {
+    return '${(bytes / mb).toStringAsFixed(1)} MB';
+  }
+  if (bytes >= kb) {
+    return '${(bytes / kb).toStringAsFixed(1)} KB';
+  }
+  return '$bytes B';
+}
+
 void _showCustomUpdateDialog(String tag, String dlUrl, String shaUrl) {
   var downloading = false;
   var errText = '';
+  var progressStage = '';
+  var progressMsg = '';
+  var downloadedBytes = 0;
+  var totalBytes = 0;
+  var progressPercent = 0;
+  Timer? progressTimer;
+
+  final progressFile = File(
+    '${Directory.systemTemp.path}${Platform.pathSeparator}rustdesk_friends_update_progress.json',
+  );
+
+  void stopProgressPolling() {
+    progressTimer?.cancel();
+    progressTimer = null;
+  }
 
   gFFI.dialogManager.show((setState, close, context) {
     Future<void> startUpgrade() async {
+      try {
+        if (progressFile.existsSync()) {
+          progressFile.deleteSync();
+        }
+      } catch (_) {}
       setState(() {
         downloading = true;
         errText = '';
+        progressStage = 'sha256';
+        progressMsg = '正在获取校验文件...';
+        downloadedBytes = 0;
+        totalBytes = 0;
+        progressPercent = 0;
+      });
+      stopProgressPolling();
+      progressTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
+        try {
+          if (!progressFile.existsSync()) return;
+          final raw = progressFile.readAsStringSync();
+          if (raw.trim().isEmpty) return;
+          final decoded = jsonDecode(raw);
+          if (decoded is! Map<String, dynamic>) return;
+          setState(() {
+            progressStage = (decoded['stage'] ?? '').toString();
+            progressMsg = (decoded['message'] ?? '').toString();
+            downloadedBytes = (decoded['downloaded'] as num?)?.toInt() ?? 0;
+            totalBytes = (decoded['total'] as num?)?.toInt() ?? 0;
+            progressPercent = (decoded['percent'] as num?)?.toInt() ?? 0;
+          });
+        } catch (_) {}
       });
       try {
         final upRaw = await bind.mainCustomInstallUpdate(
             downloadUrl: dlUrl, sha256Url: shaUrl);
+        stopProgressPolling();
         final upRes = jsonDecode(upRaw) as Map<String, dynamic>;
         if (upRes['ok'] == true) {
           close();
@@ -360,6 +416,7 @@ void _showCustomUpdateDialog(String tag, String dlUrl, String shaUrl) {
           });
         }
       } catch (e) {
+        stopProgressPolling();
         setState(() {
           downloading = false;
           errText = '升级异常: $e';
@@ -367,23 +424,72 @@ void _showCustomUpdateDialog(String tag, String dlUrl, String shaUrl) {
       }
     }
 
+    final bool hasExactProgress =
+        progressStage == 'downloading' && totalBytes > 0;
+    final double? indicatorValue = hasExactProgress
+        ? (downloadedBytes / totalBytes).clamp(0.0, 1.0)
+        : (progressStage == 'done' ? 1.0 : null);
+    final String detailText = hasExactProgress
+        ? '${_formatBytes(downloadedBytes)} / ${_formatBytes(totalBytes)} ($progressPercent%)'
+        : (progressStage == 'downloading' && downloadedBytes > 0
+            ? '已下载 ${_formatBytes(downloadedBytes)}'
+            : '');
+
     return CustomAlertDialog(
       title: Text('发现新版本 $tag'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text('检测到专属更新通道新版本，校验 SHA-256 后将自动覆盖升级并重启。'),
-          if (errText.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text(errText, style: const TextStyle(color: Colors.red, fontSize: 12)),
-          ]
-        ],
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 380, maxWidth: 440),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('检测到专属更新通道新版本，校验 SHA-256 后将自动覆盖升级并重启。'),
+            if (downloading) ...[
+              const SizedBox(height: 14),
+              LinearProgressIndicator(value: indicatorValue),
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      progressMsg.isEmpty ? '正在准备更新...' : progressMsg,
+                      style: const TextStyle(fontSize: 12),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (detailText.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      detailText,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+            if (errText.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(errText,
+                  style: const TextStyle(color: Colors.red, fontSize: 12)),
+            ]
+          ],
+        ),
       ),
       actions: [
-        dialogButton('暂不更新', isOutline: true, onPressed: downloading ? null : close),
+        dialogButton('暂不更新', isOutline: true, onPressed: downloading ? null : () {
+          stopProgressPolling();
+          close();
+        }),
         dialogButton(
-          downloading ? '下载校验中...' : '立即升级',
+          downloading
+              ? (progressStage == 'installing'
+                  ? '安装重启中...'
+                  : (hasExactProgress ? '下载中 $progressPercent%' : '更新中...'))
+              : '立即升级',
           onPressed: downloading ? null : startUpgrade,
         ),
       ],

@@ -3933,6 +3933,26 @@ class QualityMonitorModel with ChangeNotifier {
     return ffiModel.direct == false ? '$streamType (TURN)' : streamType;
   }
 
+  bool? get isDirectConnection => parent.target?.ffiModel.direct;
+
+  String? get connectionTransport {
+    final ffiModel = parent.target?.ffiModel;
+    if (ffiModel == null) return null;
+    final direct = ffiModel.direct;
+    var streamType = ffiModel.cachedPeerData.streamType;
+    if (direct == null && streamType.isEmpty) return null;
+    if (streamType == 'Relay') {
+      streamType = 'TCP';
+    }
+    if (isWeb && streamType.startsWith('WebRTC')) {
+      return direct == false ? '$streamType (TURN)' : streamType;
+    }
+    final mode = direct == true ? '直连' : (direct == false ? '中继' : '');
+    if (mode.isEmpty) return streamType;
+    if (streamType.isEmpty) return mode;
+    return '$mode ($streamType)';
+  }
+
   checkShowQualityMonitor(SessionID sessionId) async {
     final show = await bind.sessionGetToggleOption(
             sessionId: sessionId, arg: 'show-quality-monitor') ==

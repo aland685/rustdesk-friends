@@ -729,27 +729,56 @@ pub fn check_update() -> String {
     serde_json::json!({"has_update": false, "error": last_err}).to_string()
 }
 
+fn write_update_progress(stage: &str, downloaded: u64, total: u64, message: &str) {
+    let percent = if total > 0 {
+        ((downloaded.saturating_mul(100)) / total).min(100)
+    } else {
+        0
+    };
+    let payload = serde_json::json!({
+        "stage": stage,
+        "downloaded": downloaded,
+        "total": total,
+        "percent": percent,
+        "message": message,
+    })
+    .to_string();
+    let progress_path = std::env::temp_dir().join("rustdesk_friends_update_progress.json");
+    let _ = std::fs::write(&progress_path, payload);
+}
+
 pub fn download_and_install_update(download_url: String, sha256_url: String) -> String {
+    use std::{
+        io::{Read, Write},
+        time::Instant,
+    };
+
     if download_url.is_empty() || sha256_url.is_empty() {
+        write_update_progress("error", 0, 0, "缺少安装包或 .sha256 校验地址");
         return serde_json::json!({"ok": false, "error": "缺少安装包或 .sha256 校验地址"})
             .to_string();
     }
+    write_update_progress("sha256", 0, 0, "正在获取校验文件...");
     let Ok(client) = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(120))
+        .timeout(Duration::from_secs(300))
         .user_agent("rustdesk-friends-updater/1.0")
         .build()
     else {
+        write_update_progress("error", 0, 0, "下载客户端初始化失败");
         return serde_json::json!({"ok": false, "error": "下载客户端初始化失败"}).to_string();
     };
 
     let sha_text = match client.get(&sha256_url).send() {
         Ok(r) if r.status().is_success() => r.text().unwrap_or_default(),
         Ok(r) => {
-            return serde_json::json!({"ok": false, "error": format!("获取校验文件失败 HTTP {}", r.status())}).to_string();
+            let msg = format!("获取校验文件失败 HTTP {}", r.status());
+            write_update_progress("error", 0, 0, &msg);
+            return serde_json::json!({"ok": false, "error": msg}).to_string();
         }
         Err(e) => {
-            return serde_json::json!({"ok": false, "error": format!("下载校验文件失败: {e}")})
-                .to_string();
+            let msg = format!("下载校验文件失败: {e}");
+            write_update_progress("error", 0, 0, &msg);
+            return serde_json::json!({"ok": false, "error": msg}).to_string();
         }
     };
     let expected_sha = sha_text
@@ -759,31 +788,81 @@ pub fn download_and_install_update(download_url: String, sha256_url: String) -> 
         .trim()
         .to_lowercase();
     if expected_sha.len() != 64 {
+        write_update_progress("error", 0, 0, "无效的 .sha256 校验文件内容");
         return serde_json::json!({"ok": false, "error": "无效的 .sha256 校验文件内容"})
             .to_string();
     }
 
-    let bytes = match client.get(&download_url).send() {
-        Ok(r) if r.status().is_success() => match r.bytes() {
-            Ok(b) => b,
-            Err(e) => {
-                return serde_json::json!({"ok": false, "error": format!("读取安装包失败: {e}")})
-                    .to_string()
-            }
-        },
+    write_update_progress("downloading", 0, 0, "正在连接下载服务器...");
+    let mut resp = match client.get(&download_url).send() {
+        Ok(r) if r.status().is_success() => r,
         Ok(r) => {
-            return serde_json::json!({"ok": false, "error": format!("下载安装包失败 HTTP {}", r.status())}).to_string();
+            let msg = format!("下载安装包失败 HTTP {}", r.status());
+            write_update_progress("error", 0, 0, &msg);
+            return serde_json::json!({"ok": false, "error": msg}).to_string();
         }
         Err(e) => {
-            return serde_json::json!({"ok": false, "error": format!("下载安装包失败: {e}")})
-                .to_string();
+            let msg = format!("下载安装包失败: {e}");
+            write_update_progress("error", 0, 0, &msg);
+            return serde_json::json!({"ok": false, "error": msg}).to_string();
+        }
+    };
+
+    let total_size = resp.content_length().unwrap_or(0);
+    let temp_exe = std::env::temp_dir().join("rustdesk_friends_update.exe");
+    let mut out_file = match std::fs::File::create(&temp_exe) {
+        Ok(f) => f,
+        Err(e) => {
+            let msg = format!("创建临时文件失败: {e}");
+            write_update_progress("error", 0, 0, &msg);
+            return serde_json::json!({"ok": false, "error": msg}).to_string();
         }
     };
 
     let mut hasher = Sha256::new();
-    hasher.update(&bytes);
+    let mut downloaded: u64 = 0;
+    let mut buf = [0u8; 64 * 1024];
+    let mut last_report = Instant::now();
+    write_update_progress("downloading", 0, total_size, "正在下载安装包...");
+
+    loop {
+        match resp.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Err(e) = out_file.write_all(&buf[..n]) {
+                    let _ = std::fs::remove_file(&temp_exe);
+                    let msg = format!("写入临时文件失败: {e}");
+                    write_update_progress("error", downloaded, total_size, &msg);
+                    return serde_json::json!({"ok": false, "error": msg}).to_string();
+                }
+                hasher.update(&buf[..n]);
+                downloaded = downloaded.saturating_add(n as u64);
+                if last_report.elapsed() >= Duration::from_millis(120) {
+                    write_update_progress("downloading", downloaded, total_size, "正在下载安装包...");
+                    last_report = Instant::now();
+                }
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&temp_exe);
+                let msg = format!("读取安装包失败: {e}");
+                write_update_progress("error", downloaded, total_size, &msg);
+                return serde_json::json!({"ok": false, "error": msg}).to_string();
+            }
+        }
+    }
+    if let Err(e) = out_file.flush() {
+        let _ = std::fs::remove_file(&temp_exe);
+        let msg = format!("刷新临时文件失败: {e}");
+        write_update_progress("error", downloaded, total_size, &msg);
+        return serde_json::json!({"ok": false, "error": msg}).to_string();
+    }
+    drop(out_file);
+
+    write_update_progress("verifying", downloaded, total_size.max(downloaded), "正在校验 SHA-256...");
     let actual_sha = hex::encode(hasher.finalize()).to_lowercase();
     if actual_sha != expected_sha {
+        let _ = std::fs::remove_file(&temp_exe);
+        write_update_progress("error", downloaded, total_size.max(downloaded), "安装包 SHA-256 校验不匹配，已中止更新");
         return serde_json::json!({
             "ok": false,
             "error": "安装包 SHA-256 校验不匹配，已中止更新"
@@ -791,11 +870,7 @@ pub fn download_and_install_update(download_url: String, sha256_url: String) -> 
         .to_string();
     }
 
-    let temp_exe = std::env::temp_dir().join("rustdesk_friends_update.exe");
-    if let Err(e) = std::fs::write(&temp_exe, &bytes) {
-        return serde_json::json!({"ok": false, "error": format!("写入临时文件失败: {e}")})
-            .to_string();
-    }
+    write_update_progress("installing", downloaded, total_size.max(downloaded), "校验通过，正在安装更新并重启服务...");
 
     #[cfg(windows)]
     {
@@ -803,19 +878,23 @@ pub fn download_and_install_update(download_url: String, sha256_url: String) -> 
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         if crate::platform::is_installed() {
             let Some(temp_str) = temp_exe.to_str() else {
+                write_update_progress("error", downloaded, total_size.max(downloaded), "临时路径编码无效");
                 return serde_json::json!({"ok": false, "error": "临时路径编码无效"}).to_string();
             };
-            match crate::platform::update_to_verified(temp_str, &expected_sha, bytes.len() as u64) {
+            match crate::platform::update_to_verified(temp_str, &expected_sha, downloaded) {
                 Ok(()) => {
+                    write_update_progress("done", downloaded, total_size.max(downloaded), "更新已启动，正在重启...");
                     let _ = std::fs::remove_file(&temp_exe);
                     return serde_json::json!({"ok": true, "installed": true, "error": ""})
                         .to_string();
                 }
                 Err(e) => {
                     let _ = std::fs::remove_file(&temp_exe);
+                    let msg = format!("启动升级程序失败: {e}");
+                    write_update_progress("error", downloaded, total_size.max(downloaded), &msg);
                     return serde_json::json!({
                         "ok": false,
-                        "error": format!("启动升级程序失败: {e}")
+                        "error": msg
                     })
                     .to_string();
                 }
@@ -845,5 +924,6 @@ pub fn download_and_install_update(download_url: String, sha256_url: String) -> 
         }
     }
 
+    write_update_progress("done", downloaded, total_size.max(downloaded), "更新已完成，正在重启...");
     serde_json::json!({"ok": true, "installed": false, "error": ""}).to_string()
 }
